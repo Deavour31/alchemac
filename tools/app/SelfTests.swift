@@ -382,6 +382,69 @@ struct SelfTests {
                   && LauncherStore.displayRegistry(.standard, userReg: nil) == off, "no environment changes when there is no MetalFX value to remove")
         try check(LauncherStore.displayRegistry(.metalFX, userReg: userReg("[Environment] 1", "\"DXMT_CONFIG\"=\"a=\\\"q\\\\\\\\p\\\"\"")).contains("\"DXMT_CONFIG\"=\"a=\\\"q\\\\\\\\p\\\";\(pair)=2\""),
                   "quotes and backslashes in a kept config survive the round trip")
+        // Scaled: a smaller desktop of the same shape, DPI lowered by the same ratio, MetalFX back to the Retina size.
+        let retinaSize = (width: 2940, height: 1912)
+        try check(LauncherStore.scaledDPI(height: 1112, native: retinaSize) == 112 && LauncherStore.scaledDPI(height: 1332, native: retinaSize) == 134
+                  && LauncherStore.scaledDPI(height: 1664, native: retinaSize) == 167 && LauncherStore.scaledDPI(height: 1, native: retinaSize) == 48,
+                  "scaled: DPI follows the height ratio from 192 and stays in range")
+        func output(_ w: Int, _ h: Int) -> String {
+            let text = LauncherStore.scaledFactorText(width: w, height: h, native: retinaSize)
+            let step = Int(text.replacingOccurrences(of: ".", with: ""))!
+            return "\(w * step / 10000)x\(h * step / 10000)"
+        }
+        try check(LauncherStore.scaledFactorText(width: 1710, height: 1112, native: retinaSize) == "1.7195" && output(1710, 1112) == "2940x1912"
+                  && LauncherStore.scaledFactorText(width: 2048, height: 1332, native: retinaSize) == "1.4356" && output(2048, 1332) == "2940x1912",
+                  "scaled: the factor makes the rounded-down MetalFX output exactly the screen size")
+        try check(LauncherStore.scaledFactorText(width: 2560, height: 1664, native: retinaSize) == "1.1488" && output(2560, 1664) == "2940x1911",
+                  "scaled: a slightly different shape keeps the full width and never passes the screen")
+        try check(LauncherStore.scaledFactorText(width: 1470, height: 956, native: retinaSize) == "2.0001" && output(1470, 956) == "2940x1912"
+                  && LauncherStore.scaledFactorText(width: 0, height: 0, native: retinaSize) == "1.0000", "scaled: exact halves stay clear of float rounding; no size gives 1")
+        try check(LauncherStore.shortFactor(1.71929) == "1.72" && LauncherStore.shortFactor(1.5) == "1.5" && LauncherStore.shortFactor(2) == "2"
+                  && LauncherStore.shortFactor(1.1484) == "1.15", "scaled: factors read short")
+        let modes: [(width: Int, height: Int)] = [(1470, 956), (1710, 1112), (2048, 1332), (2560, 1664), (2940, 1912), (3420, 2224), (1470, 918),
+                                                  (1710, 1068), (1024, 666), (2048, 1332), (1961, 1275), (1920, 1080)]
+        let sizes = LauncherStore.scaledSizes(native: retinaSize, modes: modes)
+        try check(sizes.map { "\($0.width)x\($0.height)" } == ["2560x1664", "2048x1332", "1710x1112"],
+                  "scaled: same-shape sizes between half and native, even, without duplicates, largest first")
+        try check(LauncherStore.scaledSizes(native: (0, 0), modes: modes).isEmpty, "scaled: no sizes without a screen size")
+        let toScaled = LauncherStore.displayRegistry(.scaled(width: 1710, height: 1112), userReg: envOn, native: retinaSize)
+        try check(toScaled.contains(#""RetinaMode"="y""#) && toScaled.components(separatedBy: "dword:00000070").count == 4 && toScaled.contains(#"@="~ DPIUNAWARE""#)
+                  && toScaled.contains("\"DXMT_METALFX_SPATIAL_SWAPCHAIN\"=\"1\"") && toScaled.contains("\"DXMT_CONFIG\"=\"\(pair)=1.7195\"")
+                  && toScaled.contains("[HKEY_CURRENT_USER\\Software\\Alchemac]\r\n\"DisplayMode\"=\"1710x1112\"\r\n"),
+                  "scaled on: Retina, the lowered DPI in all three places, MetalFX with the width ratio and the desktop size")
+        try check(LauncherStore.displayRegistry(.scaled(width: 1710, height: 1112), userReg: nil, native: nil) == LauncherStore.retinaRegistry(on: true),
+                  "scaled without a screen size falls back to plain Retina")
+        let scaledReg = userReg("[Software\\\\Wine\\\\Mac Driver] 1", "\"RetinaMode\"=\"y\"", "", "[Environment] 1", "\"DXMT_CONFIG\"=\"\(pair)=1.7193\"",
+                                "\"DXMT_METALFX_SPATIAL_SWAPCHAIN\"=\"1\"", "", "[Software\\\\Alchemac] 1", "\"DisplayMode\"=\"1710x1112\"")
+        try check(LauncherStore.displayChoice(userReg: scaledReg) == .scaled(width: 1710, height: 1112), "display choice: scaled is read back")
+        try check(LauncherStore.displayChoice(userReg: userReg("[Software\\\\Wine\\\\Mac Driver] 1", "\"RetinaMode\"=\"y\"", "", "[Software\\\\Alchemac] 1", "\"DisplayMode\"=\"1710x1112\"")) == .retina
+                  && LauncherStore.displayChoice(userReg: userReg("[Software\\\\Wine\\\\Mac Driver] 1", "\"RetinaMode\"=\"y\"", "", "[Environment] 1", "\"DXMT_CONFIG\"=\"\(pair)=1.7193\"",
+                                "\"DXMT_METALFX_SPATIAL_SWAPCHAIN\"=\"1\"", "", "[Software\\\\Alchemac] 1", "\"DisplayMode\"=\"1711x1112\"")) == .retina
+                  && LauncherStore.displayChoice(userReg: userReg("[Software\\\\Wine\\\\Mac Driver] 1", "\"RetinaMode\"=\"n\"", "", "[Environment] 1", "\"DXMT_CONFIG\"=\"\(pair)=1.7193\"",
+                                "\"DXMT_METALFX_SPATIAL_SWAPCHAIN\"=\"1\"", "", "[Software\\\\Alchemac] 1", "\"DisplayMode\"=\"1710x1112\"")) == .metalFX,
+                  "display choice: scaled needs Retina, MetalFX and a valid size")
+        for other in [LauncherStore.DisplayChoice.retina, .metalFX, .standard] {
+            let away = LauncherStore.displayRegistry(other, userReg: scaledReg)
+            try check(away.contains("[HKEY_CURRENT_USER\\Software\\Alchemac]\r\n\"DisplayMode\"=-\r\n") && !away.contains("dword:00000070"),
+                      "leaving scaled for \(other) removes the desktop size and restores the DPI")
+        }
+        try check(!LauncherStore.displayRegistry(.retina, userReg: envOn).contains("Alchemac]"), "no Alchemac key is written when there is no size to remove")
+        try check(LauncherStore.displayRegistry(.scaled(width: 2048, height: 1332), userReg: scaledReg, native: retinaSize).contains("\"DXMT_CONFIG\"=\"\(pair)=1.4356\""),
+                  "switching between scaled sizes replaces the factor")
+        let copiedPrefix = try store.prefix(copied)
+        try fm.createDirectory(at: copiedPrefix, withIntermediateDirectories: true)
+        try Data(scaledReg.utf8).write(to: copiedPrefix.appendingPathComponent("user.reg"))
+        let envModeProcess = Process()
+        try AlchemacRuntime.configure(envModeProcess, launcher: copied, store: store, runtime: mock, resources: resources)
+        try check(Array(envModeProcess.arguments?.suffix(2) ?? []) == ["--display-mode", "1710x1112"], "scaled: every program of the environment starts at its desktop size")
+        var handMode = copied; handMode.displayMode = "2048x1332"
+        let handModeProcess = Process()
+        try AlchemacRuntime.configure(handModeProcess, launcher: handMode, store: store, runtime: mock, resources: resources)
+        try check(Array(handModeProcess.arguments?.suffix(2) ?? []) == ["--display-mode", "2048x1332"], "scaled: a size set in launchers.json wins")
+        try fm.removeItem(at: copiedPrefix.appendingPathComponent("user.reg"))
+        let plainProcess = Process()
+        try AlchemacRuntime.configure(plainProcess, launcher: copied, store: store, runtime: mock, resources: resources)
+        try check(plainProcess.arguments?.contains("--display-mode") == false, "scaled: no desktop size once the environment is not scaled")
         // Concurrent sessions, one per Wine prefix, against a supervisor stand-in that waits for TERM.
         let bundle = temp.appendingPathComponent("Fixture.app/Contents")
         let slow = bundle.appendingPathComponent("SharedSupport/runtime")

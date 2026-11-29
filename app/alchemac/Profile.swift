@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CoreGraphics
 
 enum AlchemacError: LocalizedError {
     case message(String)
@@ -679,8 +680,9 @@ extension LauncherStore {
     /// Settings regedit applies to switch an environment's Retina mode. On: native resolution at
     /// 192 DPI, keeping sizes, and Wine scales every DPI-unaware window by default (installers and
     /// their helpers); programs started from the app keep their own awareness via a per-name value.
-    static func retinaRegistry(on: Bool) -> String {
-        let dpi = on ? "000000c0" : "00000060"
+    /// `dpi` replaces the Retina 192 for an environment that draws at a smaller desktop (see `DisplayChoice.scaled`).
+    static func retinaRegistry(on: Bool, dpi value: Int? = nil) -> String {
+        let dpi = String(format: "%08x", value ?? (on ? 192 : 96))
         return ["REGEDIT4", "",
                 #"[HKEY_CURRENT_USER\Software\Wine\Mac Driver]"#, #""RetinaMode"=""# + (on ? "y" : "n") + "\"", "",
                 #"[HKEY_CURRENT_USER\Software\Wine\Fonts]"#, #""LogPixels"=dword:"# + dpi, "",
@@ -692,7 +694,9 @@ extension LauncherStore {
 
     /// How an environment draws: the default (Retina off), at the Retina screen's own resolution,
     /// or at point size and scaled up to the Retina size by DXMT's MetalFX spatial upscaler.
-    enum DisplayChoice: Equatable { case standard, retina, metalFX }
+    /// `scaled`: Retina on, but the session's desktop is switched to a smaller mode of the same shape (width x height
+    /// in pixels), the DPI is lowered by the same ratio so sizes stay, and MetalFX scales the frame back to the Retina size.
+    enum DisplayChoice: Hashable { case standard, retina, metalFX, scaled(width: Int, height: Int) }
     static let metalFXSwapchainName = "DXMT_METALFX_SPATIAL_SWAPCHAIN"
     static let metalFXConfigName = "DXMT_CONFIG"
     static let metalFXFactorKey = "d3d11.metalSpatialUpscaleFactor"
@@ -713,7 +717,8 @@ extension LauncherStore {
     }
     /// A DXMT_CONFIG value with only the upscale pair added, replaced (`factor`) or removed (nil); other pairs are kept
     /// in order. nil means the value should not exist (nothing is left).
-    static func dxmtConfig(_ existing: String?, factor: Int?) -> String? {
+    static func dxmtConfig(_ existing: String?, factor: Int?) -> String? { dxmtConfig(existing, factorText: factor.map(String.init)) }
+    static func dxmtConfig(_ existing: String?, factorText factor: String?) -> String? {
         var pairs = configPairs(existing), placed = false
         pairs = pairs.compactMap { pair in
             guard configKey(pair) == metalFXFactorKey else { return pair }
@@ -728,11 +733,86 @@ extension LauncherStore {
     static func metalFXEnabled(environment values: [String: String]) -> Bool {
         values[metalFXSwapchainName.lowercased()] == "1" && (upscaleFactor(config: values[metalFXConfigName.lowercased()]) ?? 0) > 1
     }
-    /// The display choice a user.reg describes: Retina wins over MetalFX values left behind.
+    /// The display choice a user.reg describes: Retina wins over MetalFX values left behind, unless Alchemac's own
+    /// display mode value says the environment draws at a smaller desktop and MetalFX is on.
     static func displayChoice(userReg text: String?) -> DisplayChoice {
         guard let text else { return .standard }
-        if let mode = registryValues(text, key: #"Software\\Wine\\Mac Driver"#)["retinamode"]?.lowercased().first, "yt1".contains(mode) { return .retina }
-        return metalFXEnabled(environment: registryValues(text, key: "Environment")) ? .metalFX : .standard
+        let metal = metalFXEnabled(environment: registryValues(text, key: "Environment"))
+        if let mode = registryValues(text, key: #"Software\\Wine\\Mac Driver"#)["retinamode"]?.lowercased().first, "yt1".contains(mode) {
+            if metal, let size = registryValues(text, key: alchemacKey)[displayModeName.lowercased()].flatMap(DisplayModeSpec.parse) {
+                return .scaled(width: size.width, height: size.height)
+            }
+            return .retina
+        }
+        return metal ? .metalFX : .standard
+    }
+    /// The desktop size every program of an environment starts with, from its display choice; nil keeps the screen's.
+    func environmentDisplayMode(prefix: URL) -> String? {
+        if case .scaled(let width, let height) = displayChoice(prefix: prefix) { return "\(width)x\(height)" }
+        return nil
+    }
+
+    /// Alchemac's own registry key in an environment (user.reg spelling), holding the `scaled` desktop size.
+    static let alchemacKey = #"Software\\Alchemac"#
+    static let displayModeName = "DisplayMode"
+    /// The DPI that keeps sizes when a desktop of `height` pixels is shown on a Retina screen `native` pixels high (192 DPI).
+    static func scaledDPI(height: Int, native: (width: Int, height: Int)) -> Int {
+        min(480, max(48, Int((192 * Double(height) / Double(native.height)).rounded())))
+    }
+    /// The MetalFX factor that scales a `width` x `height` desktop back to the Retina size, as DXMT_CONFIG text with four
+    /// decimals. DXMT's output is the input times the factor, rounded down (measured: 2048x1332 at 1.4355 gave 2939x1912,
+    /// 1710x1112 at 1.7193 gave 2940x1911), so a plain ratio can lose a pixel. The factor is the smallest one whose
+    /// rounded-down output matches the screen on both sides, clear of the next whole pixel by 0.001 so float rounding
+    /// cannot flip it; when no factor fits both (a slightly different shape), the largest one that hits more sides
+    /// without going past the screen.
+    static func scaledFactorText(width: Int, height: Int, native: (width: Int, height: Int)) -> String {
+        guard width > 0, height > 0 else { return "1.0000" }
+        let ratios = [Double(native.width) / Double(width), Double(native.height) / Double(height)]
+        let low = Int((ratios.min()! * 10000).rounded(.down)), high = Int((ratios.max()! * 10000).rounded(.up)) + 1
+        var best: (hits: Int, step: Int)? = nil
+        for step in low...high {
+            let sides = [(width * step, native.width), (height * step, native.height)]
+            guard sides.allSatisfy({ $0.0 / 10000 <= $0.1 && $0.0 % 10000 >= 10 && $0.0 % 10000 <= 9990 }) else { continue }
+            let hits = sides.filter { $0.0 / 10000 == $0.1 }.count
+            if hits == 2 { best = (2, step); break }
+            if best == nil || hits >= best!.hits { best = (hits, step) }
+        }
+        let step = best?.step ?? Int((ratios.min()! * 10000).rounded(.down))
+        return String(format: "%d.%04d", step / 10000, step % 10000)
+    }
+    /// A factor for people: two decimals at most, no trailing zeros ("1.72", "1.5", "2").
+    static func shortFactor(_ value: Double) -> String {
+        var text = String(format: "%.2f", value)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+    /// Desktop sizes a Retina screen of `native` pixels can switch to for `scaled`: the same shape (within 0.3%),
+    /// smaller than native but more than half of it (half is `metalFX`), even sides that `DisplayModeSpec` accepts.
+    /// Largest first, no duplicates.
+    static func scaledSizes(native: (width: Int, height: Int), modes: [(width: Int, height: Int)]) -> [(width: Int, height: Int)] {
+        guard native.width > 0, native.height > 0 else { return [] }
+        let shape = Double(native.width) / Double(native.height)
+        var seen = Set<String>(), out: [(width: Int, height: Int)] = []
+        for mode in modes where mode.width < native.width && mode.width * 2 > native.width && mode.height > 0
+            && abs(Double(mode.width) / Double(mode.height) - shape) / shape < 0.003
+            && DisplayModeSpec.parse("\(mode.width)x\(mode.height)") != nil && seen.insert("\(mode.width)x\(mode.height)").inserted {
+            out.append(mode)
+        }
+        return out.sorted { $0.width > $1.width }
+    }
+    /// The main screen's current size in pixels: what Wine's desktop is in Retina mode.
+    static func nativeRetinaSize() -> (width: Int, height: Int)? {
+        guard let mode = CGDisplayCopyDisplayMode(CGMainDisplayID()), mode.pixelWidth > 0, mode.pixelHeight > 0 else { return nil }
+        return (mode.pixelWidth, mode.pixelHeight)
+    }
+    /// `scaled` choices for this Mac's main screen, largest first. Wine lists the screen's modes in points and in pixels.
+    static func scaledChoices() -> [DisplayChoice] {
+        guard let native = nativeRetinaSize() else { return [] }
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        let modes = (CGDisplayCopyAllDisplayModes(CGMainDisplayID(), options) as? [CGDisplayMode]) ?? []
+        let sizes = modes.flatMap { [(width: $0.width, height: $0.height), (width: $0.pixelWidth, height: $0.pixelHeight)] }
+        return scaledSizes(native: native, modes: sizes).map { .scaled(width: $0.width, height: $0.height) }
     }
     func displayChoice(prefix: URL) -> DisplayChoice {
         Self.displayChoice(userReg: try? String(contentsOf: prefix.appendingPathComponent("user.reg"), encoding: .utf8))
@@ -744,23 +824,41 @@ extension LauncherStore {
     /// Settings regedit applies to switch an environment to a display choice. Retina on removes the MetalFX values;
     /// MetalFX turns Retina off (the same settings as the default) and sets the two environment values; the default
     /// removes MetalFX values only if there are some. Other DXMT_CONFIG pairs the environment has are kept.
-    static func displayRegistry(_ choice: DisplayChoice, userReg text: String?) -> String {
+    /// `scaled` needs the Retina screen size (`native`); without it the choice falls back to plain Retina.
+    static func displayRegistry(_ choice: DisplayChoice, userReg text: String?, native: (width: Int, height: Int)? = nil) -> String {
+        var choice = choice, factor: String? = nil, dpi: Int? = nil, mode: String? = nil
+        if case .scaled(let width, let height) = choice {
+            if let native, DisplayModeSpec.parse("\(width)x\(height)") != nil {
+                factor = scaledFactorText(width: width, height: height, native: native); dpi = scaledDPI(height: height, native: native); mode = "\(width)x\(height)"
+            } else { choice = .retina }
+        }
+        if choice == .metalFX { factor = String(metalFXFactor) }
         let values = registryValues(text ?? "", key: "Environment")
         let config = values[metalFXConfigName.lowercased()]
         var lines: [String] = []
-        if choice == .metalFX {
+        if let factor {
             lines = ["\"\(metalFXSwapchainName)\"=" + regString("1"),
-                     dxmtConfig(config, factor: metalFXFactor).map { "\"\(metalFXConfigName)\"=" + regString($0) } ?? "\"\(metalFXConfigName)\"=-"]
+                     dxmtConfig(config, factorText: factor).map { "\"\(metalFXConfigName)\"=" + regString($0) } ?? "\"\(metalFXConfigName)\"=-"]
         } else if values[metalFXSwapchainName.lowercased()] != nil || upscaleFactor(config: config) != nil {
             lines = ["\"\(metalFXSwapchainName)\"=-",
                      dxmtConfig(config, factor: nil).map { "\"\(metalFXConfigName)\"=" + regString($0) } ?? "\"\(metalFXConfigName)\"=-"]
         }
-        var out = retinaRegistry(on: choice == .retina)
+        var out = retinaRegistry(on: choice == .retina || mode != nil, dpi: dpi)
         if !lines.isEmpty { out += ([#"[HKEY_CURRENT_USER\Environment]"#] + lines + [""]).joined(separator: "\r\n") }
+        if let mode {
+            out += ([#"[HKEY_CURRENT_USER\Software\Alchemac]"#, "\"\(displayModeName)\"=" + regString(mode), ""]).joined(separator: "\r\n")
+        } else if registryValues(text ?? "", key: alchemacKey)[displayModeName.lowercased()] != nil {
+            out += ([#"[HKEY_CURRENT_USER\Software\Alchemac]"#, "\"\(displayModeName)\"=-", ""]).joined(separator: "\r\n")
+        }
         return out
     }
-    func displayRegistry(_ choice: DisplayChoice, prefix: URL) -> String {
-        Self.displayRegistry(choice, userReg: try? String(contentsOf: prefix.appendingPathComponent("user.reg"), encoding: .utf8))
+    func displayRegistry(_ choice: DisplayChoice, prefix: URL) throws -> String {
+        var native: (width: Int, height: Int)? = nil
+        if case .scaled = choice {
+            guard let size = Self.nativeRetinaSize() else { throw AlchemacError.message("화면 크기를 읽을 수 없습니다.") }
+            native = size
+        }
+        return Self.displayRegistry(choice, userReg: try? String(contentsOf: prefix.appendingPathComponent("user.reg"), encoding: .utf8), native: native)
     }
 
     /// A .reg file for regedit, kept beside the library and removed by the caller.

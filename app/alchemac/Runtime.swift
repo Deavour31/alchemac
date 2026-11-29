@@ -28,7 +28,8 @@ enum AlchemacRuntime {
         try prepare(process, session: "alchemac-" + launcher.id, target: try store.windowsExecutable(launcher),
                     workdir: try store.game(launcher), prefix: try store.prefix(launcher), logs: launcher.id,
                     settings: settings, mode: launcher.scaled ? "--launch-scaled" : "--launch",
-                    displayMode: launcher.displayMode,
+                    // A size set by hand in launchers.json wins; otherwise the environment's display choice decides.
+                    displayMode: try launcher.displayMode ?? store.environmentDisplayMode(prefix: store.prefix(launcher)),
                     store: store, runtime: runtime, resources: resources)
     }
 

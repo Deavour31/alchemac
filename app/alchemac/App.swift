@@ -64,6 +64,8 @@ final class LibraryModel: ObservableObject {
     @Published var retina: [String: Bool] = [:]
     /// The display choice (default, Retina, MetalFX upscale) per Wine prefix path.
     @Published var displays: [String: LauncherStore.DisplayChoice] = [:]
+    /// The `scaled` sizes this Mac's main screen offers, read with the display choices.
+    @Published var scaledChoices: [LauncherStore.DisplayChoice] = []
 
     init(store: LauncherStore) throws {
         self.store = store; registry = try store.read(); refreshRetina(); refreshAddons()
@@ -127,6 +129,14 @@ final class LibraryModel: ObservableObject {
             choices[prefix.standardizedFileURL.path] = choice; states[prefix.standardizedFileURL.path] = choice == .retina
         }
         retina = states; displays = choices
+        scaledChoices = LauncherStore.scaledChoices()
+    }
+    /// Every choice a display menu offers, sharpest first; an environment's current `scaled` size stays listed even if
+    /// the screen no longer offers it, so it can be seen and switched off.
+    func displayOptions(showing shown: LauncherStore.DisplayChoice) -> [LauncherStore.DisplayChoice] {
+        var scaled = scaledChoices
+        if case .scaled = shown, !scaled.contains(shown) { scaled.insert(shown, at: 0) }
+        return [.retina] + scaled + [.metalFX]
     }
     func retinaOn(prefix: URL) -> Bool { retina[prefix.standardizedFileURL.path] == true }
     func retinaOn(environment: String?) -> Bool { retinaOn(prefix: store.prefix(environment: environment)) }
@@ -160,7 +170,35 @@ final class LibraryModel: ObservableObject {
         applyDisplay(display(prefix: prefix) == choice ? .standard : choice, prefix: prefix, place: place) { _ in }
     }
     static func displayName(_ choice: LauncherStore.DisplayChoice) -> String {
-        switch choice { case .standard: return "기본"; case .retina: return "선명한 화면(Retina)"; case .metalFX: return "성능 우선(MetalFX 업스케일)" }
+        switch choice {
+        case .standard: return "기본"
+        case .retina: return "선명한 화면(Retina 원본)"
+        case .metalFX: return "성능 우선 2배(MetalFX 업스케일)"
+        case .scaled(let width, let height):
+            let factor = scaledFactor(width)
+            return ((factor ?? 2) < 1.3 ? "고화질 " : "균형 ") + (factor.map(LauncherStore.shortFactor) ?? "?") + "배(\(width)×\(height), MetalFX)"
+        }
+    }
+    /// Short text for a row or the management window; nil for the default.
+    static func displayShortName(_ choice: LauncherStore.DisplayChoice) -> String? {
+        switch choice {
+        case .standard: return nil
+        case .retina: return "Retina"
+        case .metalFX: return "MetalFX 2배"
+        case .scaled(let width, _): return "MetalFX " + (scaledFactor(width).map(LauncherStore.shortFactor) ?? "?") + "배"
+        }
+    }
+    static func scaledFactor(_ width: Int) -> Double? {
+        LauncherStore.nativeRetinaSize().map { Double($0.width) / Double(width) }
+    }
+    static func displayHelp(_ choice: LauncherStore.DisplayChoice) -> String {
+        switch choice {
+        case .standard: return ""
+        case .retina: return "Retina 화면의 원래 해상도로 그립니다. 가장 선명하지만 가장 무겁습니다."
+        case .metalFX: return LibraryView.metalFXHelp
+        case .scaled(let width, let height):
+            return "게임 화면을 \(width)×\(height)로 그린 뒤 Apple MetalFX로 Retina 크기로 키웁니다. 배율이 작을수록 선명하고 무겁습니다. Direct3D 11 게임에만 업스케일이 적용됩니다. 같은 Wine 환경의 프로그램은 모두 이 해상도로 시작합니다."
+        }
     }
     /// Switches a prefix to a display choice with regedit; creates the environment if it is new.
     func applyRetina(_ on: Bool, prefix: URL, place: String, then: @escaping (Bool) -> Void) {
@@ -169,7 +207,7 @@ final class LibraryModel: ObservableObject {
     func applyDisplay(_ choice: LauncherStore.DisplayChoice, prefix: URL, place: String, then: @escaping (Bool) -> Void) {
         var script: URL?
         do {
-            let file = try store.registryScript(store.displayRegistry(choice, prefix: prefix))
+            let file = try store.registryScript(try store.displayRegistry(choice, prefix: prefix))
             script = file
             let name = Self.displayName(choice)
             try session.applyRegistry(file, prefix: prefix, title: place + " 화면 설정: " + name, store: store) { [weak self] in
@@ -1126,7 +1164,7 @@ struct LibraryView: View {
                 .task(id: launcher.id + launcher.executable) { await model.loadIcon(launcher) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(launcher.name).font(.headline)
-                Text(launcher.detail + (model.display(launcher) == .retina ? " · 선명한 화면" : model.display(launcher) == .metalFX ? " · MetalFX 업스케일" : "") + (launcher.scaled ? " · 크기 보정" : ""))
+                Text(launcher.detail + (LibraryModel.displayShortName(model.display(launcher)).map { " · " + $0 } ?? "") + (launcher.scaled ? " · 크기 보정" : ""))
                     .font(.caption).foregroundStyle(.secondary)
                 if let other = status.sharedWith {
                     Text(RowStatus.sharedText(other)).font(.caption).foregroundStyle(.secondary)
@@ -1167,10 +1205,10 @@ struct LibraryView: View {
             }
             Section("같은 Wine 환경의 모든 프로그램에 적용") {
                 let shown = model.display(launcher)
-                Toggle("선명한 화면(Retina)", isOn: Binding(get: { shown == .retina }, set: { _ in model.choose(.retina, id: id) }))
-                    .disabled(!can.canToggleRetina).help(can.retinaReason ?? "")
-                Toggle("성능 우선(MetalFX 업스케일)", isOn: Binding(get: { shown == .metalFX }, set: { _ in model.choose(.metalFX, id: id) }))
-                    .disabled(!can.canToggleRetina).help(can.retinaReason ?? Self.metalFXHelp)
+                ForEach(model.displayOptions(showing: shown), id: \.self) { choice in
+                    Toggle(LibraryModel.displayName(choice), isOn: Binding(get: { shown == choice }, set: { _ in model.choose(choice, id: id) }))
+                        .disabled(!can.canToggleRetina).help(can.retinaReason ?? LibraryModel.displayHelp(choice))
+                }
                 if let reason = can.retinaReason { Text(reason) }
             }
         }
@@ -1412,19 +1450,20 @@ struct ManagementView: View {
                 HStack(spacing: 8) {
                     Text(info.programsText)
                     if info.running { Text("실행 중").foregroundStyle(Color.teal) }
-                    Text("화면: " + (shown == .retina ? "Retina" : shown == .metalFX ? "MetalFX" : "기본"))
+                    Text("화면: " + (LibraryModel.displayShortName(shown) ?? "기본"))
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button("폴더 열기") { model.revealEnvironment(environment) }
-            Toggle("선명한 화면(Retina)", isOn: Binding(get: { shown == .retina }, set: { _ in model.choose(.retina, environment: environment) }))
-                .toggleStyle(.button)
-                .disabled(model.locked || info.running)
-                .help(model.lockReason ?? (info.running ? ProgramAvailability.retinaBusyReason : "선명한 화면(Retina)은 이 Wine 환경의 모든 프로그램에 적용됩니다"))
-            Toggle("성능 우선(MetalFX 업스케일)", isOn: Binding(get: { shown == .metalFX }, set: { _ in model.choose(.metalFX, environment: environment) }))
-                .toggleStyle(.button)
-                .disabled(model.locked || info.running)
-                .help(model.lockReason ?? (info.running ? ProgramAvailability.retinaBusyReason : LibraryView.metalFXHelp))
+            Menu("화면: " + (LibraryModel.displayShortName(shown) ?? "기본")) {
+                ForEach(model.displayOptions(showing: shown), id: \.self) { choice in
+                    Toggle(LibraryModel.displayName(choice), isOn: Binding(get: { shown == choice }, set: { _ in model.choose(choice, environment: environment) }))
+                        .help(LibraryModel.displayHelp(choice))
+                }
+            }
+            .fixedSize()
+            .disabled(model.locked || info.running)
+            .help(model.lockReason ?? (info.running ? ProgramAvailability.retinaBusyReason : "화면 설정은 이 Wine 환경의 모든 프로그램에 적용됩니다. 다시 고르면 기본으로 돌아갑니다."))
             if let name = environment {
                 Button("환경 삭제…") { model.deleteEnvironment(name) }.disabled(deleteReason != nil).help(deleteReason ?? "")
             } else {
@@ -1608,6 +1647,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func menuToggleScaled(_ sender: Any?) { model?.toggleScaled() }
     @objc func menuToggleRetina(_ sender: Any?) { model?.choose(.retina) }
     @objc func menuToggleMetalFX(_ sender: Any?) { model?.choose(.metalFX) }
+    @objc func menuChooseScaled(_ sender: Any?) {
+        guard let text = (sender as? NSMenuItem)?.representedObject as? String, let size = DisplayModeSpec.parse(text) else { return }
+        model?.choose(.scaled(width: size.width, height: size.height))
+    }
     @objc func menuRemove(_ sender: Any?) { model?.remove() }
     @objc func menuDelete(_ sender: Any?) { model?.deleteProgram() }
     @objc func menuManagement(_ sender: Any?) { showManagement(.environments) }
@@ -1643,6 +1686,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return target?.can.canToggleRetina ?? false
         case #selector(menuToggleMetalFX(_:)):
             if let t = target { item.state = model.display(t.launcher) == .metalFX ? .on : .off }
+            return target?.can.canToggleRetina ?? false
+        case #selector(menuChooseScaled(_:)):
+            if let t = target, let text = item.representedObject as? String, let size = DisplayModeSpec.parse(text) {
+                item.state = model.display(t.launcher) == .scaled(width: size.width, height: size.height) ? .on : .off
+            }
             return target?.can.canToggleRetina ?? false
         default: return true
         }
