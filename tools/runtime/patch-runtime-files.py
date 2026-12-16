@@ -36,7 +36,7 @@ MACHO64 = b'\xcf\xfa\xed\xfe'
 
 def check_id_length(name):
     # standalone-run refuses a runtime root over 180 chars; allow a 32-char user name.
-    n = len('/Users/' + 'x' * 32 + '/Library/Application Support/Alchemac/runtime.noindex/prefix-sessions/' + '0' * 32 + '/runtimes/' + name)
+    n = len(str(Path('/Users') / ('x' * 32)) + '/Library/Application Support/Alchemac/runtime.noindex/prefix-sessions/' + '0' * 32 + '/runtimes/' + name)
     if n > 180:
         raise SystemExit('new runtime name %r is too long (runtime root would be %d chars, limit 180); use a short name such as 0.3.0-ac6' % (name, n))
 

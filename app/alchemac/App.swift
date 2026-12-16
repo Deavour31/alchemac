@@ -1520,7 +1520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             Updater.registerDefaults()
-            let model = try LibraryModel(store: LauncherStore()); self.model = model
+            let store = try LauncherStore()
+            let model = try LibraryModel(store: store); self.model = model
             model.windowState = { [weak self] in
                 (self?.window.map { $0.isVisible && !$0.isMiniaturized } ?? false, NSApp.isActive)
             }

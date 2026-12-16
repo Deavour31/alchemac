@@ -377,7 +377,8 @@ final class SessionController: ObservableObject {
         // The private runtime copy is user-writable (Wine's Z:), so it must still equal the signed bundle before it runs again.
         var resetCopy = false
         if let support = next.environment?["HADRON_SUPPORT"] {
-            resetCopy = try RuntimeCopy.verifyAndReset(support: URL(fileURLWithPath: support, isDirectory: true), prefix: prefixURL, runtime: runtime) != nil
+            let base = URL(fileURLWithPath: support, isDirectory: true)
+            resetCopy = try RuntimeCopy.verifyAndReset(support: base, prefix: prefixURL, runtime: runtime) != nil
         }
         let migrating = PrefixMigration.isMigrating(prefix: prefixURL, runtime: runtime)
         // Accepted: now the directories. (prefix-profile refreshes d3d9.dll itself, after the runtime's migration.)

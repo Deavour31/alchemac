@@ -370,7 +370,9 @@ enum RuntimeCopy {
         var top = stat()
         guard lstat(copy.path, &top) == 0 else { return errno == ENOENT ? nil : Problem(reason: "사본을 읽을 수 없음") }
         guard top.st_mode & S_IFMT == S_IFDIR else { return Problem(reason: "사본이 폴더가 아님") }
-        guard let expected = bundleEntries(bundle) else { return nil }          // cannot read the bundle: nothing to compare with
+        guard let expected = bundleEntries(bundle) else {
+            return nil
+        }
         guard let found = scan(copy.path) else { return Problem(reason: "사본을 끝까지 읽을 수 없음") }
         for path in found.keys.sorted() where expected[path] == nil { return Problem(reason: "번들에 없는 항목 \(path)") }
         for path in expected.keys.sorted() {

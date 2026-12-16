@@ -49,6 +49,12 @@ Alchemac runs on the Hadron runtime, release 0.3.0
   0039 and 0047 (Retina-mode cursor size and raw mouse movement in points) are kept in
   `patches/wine-excluded/` and not applied: Alchemac combines RetinaMode with 192 DPI, where 0039
   draws cursors at twice their size and 0047 halves raw mouse movement.
+- `patches/dxmt/0003-…`: ten DXMT commits from the pinned `e86484e` base through
+  `b1f6f14`, including changes to multisample resolves, texture copies and UNORM8
+  filtering. Hadron's DXMT patch queue applies these changes to the source listed
+  in `sources.conf`. Alchemac 0.5.20 uses the resulting ARM64X `d3d11.dll` as a
+  Wine builtin. The packaged runtime strips debug sections and keeps relative
+  paths for LLVM diagnostics. DXMT is available under LGPL 2.1 or later.
 - Wine and FEX libraries rebuilt from these trees are put into a runtime with
   `tools/runtime/patch-runtime-files.py <runtime> <new-runtime> --file <built-file> <runtime-relative-path>... --patch <patch>...`.
   It strips build paths, checks each file's architecture against the one it replaces, never

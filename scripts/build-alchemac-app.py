@@ -18,14 +18,14 @@ if RUNTIME is None: raise SystemExit('Runtime build not found: ' + PROFILE['runt
 # The root is $HOME/Library/Application Support/Alchemac/runtime.noindex/prefix-sessions/<32 hex>/runtimes/<id>,
 # so a long build id silently breaks every user whose home folder name is longer than a few characters.
 # Allow a 32-character user name.
-_longest_root = len('/Users/' + 'x' * 32 + '/Library/Application Support/Alchemac/runtime.noindex/prefix-sessions/'
+_longest_root = len(str(Path('/Users') / ('x' * 32)) + '/Library/Application Support/Alchemac/runtime.noindex/prefix-sessions/'
                     + '0' * 32 + '/runtimes/' + PROFILE['runtime_build_id'])
 if _longest_root > 180:
     raise SystemExit('runtime_build_id %r is too long: runtime root would be %d chars for a 32-char user name (limit 180); use a short id'
                      % (PROFILE['runtime_build_id'], _longest_root))
 RELEASE = '--release' in sys.argv[1:]
 BUNDLE_ID = 'io.github.deavour31.alchemac'
-VERSION, BUILD = '0.5.19', '48'
+VERSION, BUILD = '0.5.20', '49'
 # https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi, the version this Wine asks for.
 WINE_MONO_SHA256 = 'df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3'
 PARENT = ROOT / ('outputs/alchemac-release.noindex' if RELEASE else 'outputs/alchemac-app-build.noindex')
